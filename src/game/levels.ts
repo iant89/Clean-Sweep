@@ -1,8 +1,18 @@
 /**
- * Buildings the roomba cleans, one after another. Every level uses the same COLS x ROWS tile grid
- * (TILE world units per tile); rooms are rectangles of floor tiles, everything else is wall.
+ * The buildings the roomba cleans, one after another. Every level lives as a JSON file in
+ * ./levels/*.json (one per building) in the raw authoring form — see RawLevelDef. At load time
+ * loadLevel() validates each file and compiles it into a LevelDef: with a text floor plan the room
+ * rects and doorways are derived from it (TILE world units per tile; rooms are rectangles of floor
+ * tiles, everything else is wall); without one, the file lists room rects and doorways itself.
  */
-import type { FurnDef, RoomDef } from './constants';
+import type { Facing, FloorStyle, FurnDef, RoomDef } from './constants';
+
+import cruise from './levels/cruise.json';
+import hotel from './levels/hotel.json';
+import ironworks from './levels/ironworks.json';
+import lodge from './levels/lodge.json';
+import manor from './levels/manor.json';
+import warehouse from './levels/warehouse.json';
 
 export type Door = [number, number, number, number, string]; // col,row,w,h,roomKey
 /** Fake wall tile: col,row,roomKey, and the x direction (-1/+1) of the face seen from the room you find it from. */
@@ -38,6 +48,17 @@ export interface LevelDef {
   map?: string[];
 }
 
+/**
+ * A level as stored in a JSON file: LevelDef minus the parts that are derived at load time. With a
+ * `map` floor plan the room rects and doorways come from it (fromMap) and anything the file lists is
+ * recomputed; without one, each room carries its own `rect` and `doors` lists the doorways.
+ */
+export type RawLevelDef = Omit<LevelDef, 'doors' | 'rooms'> & {
+  map?: string[];
+  rooms: (Omit<RoomDef, 'rect'> & { rect?: RoomDef['rect'] })[];
+  doors?: Door[];
+};
+
 /** Fill in rooms' rects (the biggest rectangle inside each room) and the doorways from a text floor plan. */
 function fromMap(def: Omit<LevelDef, 'doors' | 'rooms'> & { map: string[]; rooms: Omit<RoomDef, 'rect'>[] }): LevelDef {
   const at = (c: number, r: number) => def.map[r]?.[c] ?? '#';
@@ -71,9 +92,9 @@ function fromMap(def: Omit<LevelDef, 'doors' | 'rooms'> & { map: string[]; rooms
  */
 export function levelFromMap(def: Omit<LevelDef, 'doors' | 'rooms'> & { map: string[]; rooms: Omit<RoomDef, 'rect'>[] }): LevelDef {
   const at = (c: number, r: number) => def.map[r]?.[c] ?? '#';
-  const rows = def.map.length, cols = def.map[0].length;
   const rooms: RoomDef[] = def.rooms.map((room) => {
     let best: RoomDef['rect'] = [0, 0, 0, 0], area = 0;
+    const rows = def.map.length, cols = def.map[0].length;
     for (let r0 = 0; r0 < rows; r0++) for (let c0 = 0; c0 < cols; c0++) {
       if (at(c0, r0) !== room.key) continue;
       let maxW = cols;
@@ -94,1221 +115,158 @@ export function levelFromMap(def: Omit<LevelDef, 'doors' | 'rooms'> & { map: str
   return { ...def, rooms, doors };
 }
 
+// ---------------------------------------------------------------- validation
+// JSON data is not compiler-checked like the old inline definitions were, so every file goes
+// through loadLevel() at startup: it checks the shape by hand, naming the file and the exact
+// field on failure, then derives the parts the JSON omits.
 
-const P2 = Math.PI / 2;
-const PI = Math.PI;
+function bad(source: string, path: string, want: string): never {
+  throw new Error(`invalid level data in ${source}: ${path} must be ${want}`);
+}
 
-const MANOR: LevelDef = {
-  key: 'manor',
-  name: 'Blackwood Manor',
-  blurb: 'Where it all began. Mud everywhere.',
-  rooms: [
+function asObj(source: string, v: unknown, path: string): Record<string, unknown> {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) bad(source, path, 'an object');
+  return v as Record<string, unknown>;
+}
+function asStr(source: string, v: unknown, path: string): string {
+  if (typeof v !== 'string') bad(source, path, 'a string');
+  return v;
+}
+function asNum(source: string, v: unknown, path: string): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) bad(source, path, 'a finite number');
+  return v;
+}
+function asBool(source: string, v: unknown, path: string): boolean {
+  if (typeof v !== 'boolean') bad(source, path, 'a boolean');
+  return v;
+}
+function asArr(source: string, v: unknown, path: string): unknown[] {
+  if (!Array.isArray(v)) bad(source, path, 'an array');
+  return v;
+}
+function asNums(source: string, v: unknown, path: string, len: number): number[] {
+  const a = asArr(source, v, path);
+  if (a.length !== len) bad(source, path, `an array of ${len} numbers`);
+  return a.map((x, i) => asNum(source, x, `${path}[${i}]`));
+}
+function optNum(source: string, v: unknown, path: string): number | undefined {
+  return v === undefined ? undefined : asNum(source, v, path);
+}
 
-    { key: 'G', name: 'Grand Hall', rect: [16, 18, 12, 14], floor: 'marble', dust: 1.0, trails: 16, patches: 14 },
-    { key: 'H', name: 'North Gallery', rect: [20, 1, 4, 16], floor: 'carpetV', dust: 0.55, trails: 4, patches: 3 },
-    { key: 'L', name: 'Library', rect: [1, 1, 18, 10], floor: 'darkwood', dust: 0.45, trails: 5, patches: 4 },
-    { key: 'K', name: 'Kitchen', rect: [25, 1, 18, 10], floor: 'checker', dust: 0.5, trails: 6, patches: 6 },
-    { key: 'D', name: 'Dining Room', rect: [1, 12, 14, 9], floor: 'parquet', dust: 0.45, trails: 5, patches: 4 },
-    { key: 'B', name: 'Ballroom', rect: [29, 12, 14, 9], floor: 'lightwood', dust: 0.4, trails: 8, patches: 2 },
-    { key: 'W', name: 'West Corridor', rect: [1, 22, 14, 4], floor: 'carpetH', dust: 0.55, trails: 4, patches: 2 },
-    { key: 'E', name: 'East Corridor', rect: [29, 22, 14, 4], floor: 'carpetH', dust: 0.55, trails: 4, patches: 2 },
-    { key: 'C', name: 'Conservatory', rect: [1, 27, 14, 6], floor: 'terracotta', dust: 0.6, trails: 4, patches: 6 },
-    { key: 'S', name: 'Study', rect: [29, 27, 14, 6], floor: 'greencarpet', dust: 0.45, trails: 4, patches: 3 },
-    // secret rooms (tucked in the dead space either side of the North Gallery)
-    { key: 'X', name: 'Forgotten Chapel', rect: [16, 12, 3, 5], floor: 'terracotta', dust: 1.0, trails: 3, patches: 5, secret: true },
-    { key: 'Y', name: 'Hidden Treasury', rect: [25, 12, 3, 5], floor: 'marble', dust: 1.0, trails: 3, patches: 5, secret: true },
-  ],
-  secretDoors: [
+const FLOOR_STYLES = new Set<FloorStyle>([
+  'marble', 'carpetV', 'carpetH', 'darkwood', 'checker', 'parquet', 'lightwood', 'terracotta', 'greencarpet',
+]);
+const FACINGS = new Set<Facing>(['n', 's', 'e', 'w']);
 
-    [15, 15, 'X', -1], // from the Dining Room
-    [28, 15, 'Y', 1], // from the Ballroom
-  ],
-  doors: [
+/**
+ * Validate parsed JSON as a level (the raw form written in ./levels/*.json) and compile it into a
+ * ready-to-run LevelDef. Throws with the file name and offending field if the data is malformed.
+ */
+export function loadLevel(raw: unknown, source: string): LevelDef {
+  const r = asObj(source, raw, 'level');
+  const key = asStr(source, r.key, 'key');
+  const name = asStr(source, r.name, 'name');
+  const blurb = asStr(source, r.blurb, 'blurb');
+  const map = r.map === undefined ? undefined : asArr(source, r.map, 'map').map((row, i) => asStr(source, row, `map[${i}]`));
 
-    [20, 17, 4, 1, 'G'],
-    [19, 4, 1, 3, 'H'],
-    [24, 4, 1, 3, 'H'],
-    [15, 22, 1, 4, 'W'],
-    [28, 22, 1, 4, 'E'],
-    [6, 11, 3, 1, 'D'],
-    [6, 21, 3, 1, 'W'],
-    [6, 26, 3, 1, 'W'],
-    [35, 11, 3, 1, 'B'],
-    [35, 21, 3, 1, 'E'],
-    [35, 26, 3, 1, 'E'],
-  ],
-  furniture: [
+  const rooms = asArr(source, r.rooms, 'rooms').map((entry, i): RoomDef => {
+    const p = `rooms[${i}]`;
+    const room = asObj(source, entry, p);
+    const rect = room.rect === undefined ? undefined : asNums(source, room.rect, `${p}.rect`, 4) as RoomDef['rect'];
+    if (!map && !rect) bad(source, `${p}.rect`, 'present when the level has no map');
+    const floor = asStr(source, room.floor, `${p}.floor`);
+    if (!FLOOR_STYLES.has(floor as FloorStyle)) bad(source, `${p}.floor`, `one of ${[...FLOOR_STYLES].join(', ')}`);
+    const secret = room.secret === undefined ? undefined : asBool(source, room.secret, `${p}.secret`);
+    return {
+      key: asStr(source, room.key, `${p}.key`),
+      name: asStr(source, room.name, `${p}.name`),
+      rect: rect ?? [0, 0, 0, 0], // recomputed from the map below when there is one
+      floor: floor as FloorStyle,
+      dust: asNum(source, room.dust, `${p}.dust`),
+      trails: asNum(source, room.trails, `${p}.trails`),
+      patches: asNum(source, room.patches, `${p}.patches`),
+      ...(secret ? { secret } : {}),
+    };
+  });
 
-    // ---- Grand Hall (x 32..56, z 36..64)
-    { t: 'roundtable', x: 44, z: 47, w: 4.2 },
-    { t: 'statue', x: 37, z: 40 },
-    { t: 'statue', x: 51, z: 40 },
-    { t: 'clock', x: 33.2, z: 38, f: 'e' },
-    { t: 'sofa', x: 34.9, z: 57, w: 4.5, d: 1.7, f: 'e' },
-    { t: 'sofa', x: 53.1, z: 57, w: 4.5, d: 1.7, f: 'w' },
-    { t: 'plant', x: 34, z: 62.6 },
-    { t: 'plant', x: 54, z: 62.6 },
-    { t: 'tipchair', x: 40.5, z: 55 },
-    { t: 'books', x: 48.5, z: 52 },
-    { t: 'vase', x: 38, z: 50 },
-    // ---- North Gallery (x 40..48, z 2..34)
-    { t: 'statue', x: 41.2, z: 3.4 },
-    { t: 'statue', x: 46.8, z: 3.4 },
-    { t: 'table', x: 40.8, z: 21, w: 1.1, d: 3, h: 1.7 },
-    { t: 'table', x: 40.8, z: 29, w: 1.1, d: 3, h: 1.7 },
-    { t: 'table', x: 47.2, z: 18, w: 1.1, d: 3, h: 1.7 },
-    { t: 'table', x: 47.2, z: 26, w: 1.1, d: 3, h: 1.7 },
-    { t: 'frame', x: 44.6, z: 16 },
-    // ---- Library (x 2..38, z 2..22)
-    { t: 'shelf', x: 6, z: 2.75, w: 5, d: 1.5, f: 's' },
-    { t: 'shelf', x: 12, z: 2.75, w: 5, d: 1.5, f: 's' },
-    { t: 'shelf', x: 18, z: 2.75, w: 5, d: 1.5, f: 's' },
-    { t: 'shelf', x: 24, z: 2.75, w: 5, d: 1.5, f: 's' },
-    { t: 'shelf', x: 30, z: 2.75, w: 5, d: 1.5, f: 's' },
-    { t: 'shelf', x: 2.75, z: 9, w: 5, d: 1.5, f: 'e' },
-    { t: 'shelf', x: 2.75, z: 15, w: 5, d: 1.5, f: 'e' },
-    { t: 'table', x: 14, z: 13, w: 5, d: 2.6 },
-    { t: 'table', x: 27, z: 13, w: 5, d: 2.6 },
-    { t: 'chair', x: 12.5, z: 10.8, f: 's' },
-    { t: 'chair', x: 15.5, z: 15.2, f: 'n' },
-    { t: 'chair', x: 25.5, z: 15.2, f: 'n' },
-    { t: 'tipchair', x: 29, z: 9.5 },
-    { t: 'armchair', x: 33.5, z: 18.5, f: 'w' },
-    { t: 'armchair', x: 7, z: 19.6, f: 'n' },
-    { t: 'globe', x: 35.5, z: 5 },
-    { t: 'books', x: 20, z: 8 },
-    { t: 'books', x: 31, z: 17 },
-    // ---- Kitchen (x 50..86, z 2..22)
-    { t: 'counter', x: 56, z: 2.8, w: 6, d: 1.6, f: 's' },
-    { t: 'stove', x: 61.5, z: 2.8, w: 3, d: 1.6, f: 's' },
-    { t: 'counter', x: 67, z: 2.8, w: 8, d: 1.6, f: 's' },
-    { t: 'counter', x: 77, z: 2.8, w: 8, d: 1.6, f: 's' },
-    { t: 'fridge', x: 84, z: 3.2, w: 2.6, d: 2.2, f: 's' },
-    { t: 'counter', x: 85.2, z: 10, w: 6, d: 1.6, f: 'w' },
-    { t: 'island', x: 68, z: 12, w: 10, d: 3 },
-    { t: 'table', x: 57, z: 16, w: 3.2, d: 3.2 },
-    { t: 'chair', x: 57, z: 13.6, f: 's' },
-    { t: 'chair', x: 57, z: 18.4, f: 'n' },
-    { t: 'tipchair', x: 54.5, z: 17 },
-    { t: 'pots', x: 78, z: 16 },
-    { t: 'plant', x: 85, z: 20.8 },
-    // ---- Dining (x 2..30, z 24..42)
-    { t: 'table', x: 16, z: 33, w: 14, d: 3.6, h: 1.7 },
-    { t: 'chair', x: 11, z: 30.4, f: 's' },
-    { t: 'chair', x: 14, z: 30.4, f: 's' },
-    { t: 'chair', x: 20, z: 30.4, f: 's' },
-    { t: 'chair', x: 12, z: 35.6, f: 'n' },
-    { t: 'chair', x: 18, z: 35.6, f: 'n' },
-    { t: 'chair', x: 21, z: 35.6, f: 'n' },
-    { t: 'tipchair', x: 17, z: 28.5 },
-    { t: 'tipchair', x: 7, z: 36 },
-    { t: 'counter', x: 25, z: 24.8, w: 6, d: 1.4, f: 's', v: 1 },
-    { t: 'clock', x: 28.9, z: 27, f: 'w' },
-    { t: 'plant', x: 3.4, z: 25.4 },
-    { t: 'plant', x: 28.5, z: 40.6 },
-    { t: 'vase', x: 24, z: 39 },
-    // ---- Ballroom (x 58..86, z 24..42)
-    { t: 'piano', x: 64, z: 30 },
-    { t: 'pillar', x: 62, z: 38.5 },
-    { t: 'pillar', x: 82, z: 38.5 },
-    { t: 'pillar', x: 82, z: 27.5 },
-    { t: 'chair', x: 85.2, z: 33, f: 'w' },
-    { t: 'chair', x: 85.2, z: 35.5, f: 'w' },
-    { t: 'tipchair', x: 74, z: 34 },
-    { t: 'frame', x: 69, z: 38 },
-    // ---- West corridor (x 2..30, z 44..52)
-    { t: 'plant', x: 3.4, z: 45.4 },
-    { t: 'statue', x: 3.6, z: 50.4 },
-    { t: 'table', x: 24, z: 44.8, w: 3.2, d: 1.1, h: 1.7 },
-    { t: 'books', x: 9, z: 48.5 },
-    // ---- East corridor (x 58..86, z 44..52)
-    { t: 'plant', x: 59.6, z: 45.4 },
-    { t: 'plant', x: 84.6, z: 50.6 },
-    { t: 'table', x: 80, z: 44.8, w: 3.2, d: 1.1, h: 0.9 },
-    { t: 'vase', x: 66, z: 49 },
-    // ---- Conservatory (x 2..30, z 54..66)
-    { t: 'fountain', x: 16, z: 61 },
-    { t: 'plant', x: 4.5, z: 57 },
-    { t: 'plant', x: 8.5, z: 64 },
-    { t: 'plant', x: 22, z: 57.5 },
-    { t: 'plant', x: 26, z: 64 },
-    { t: 'plant', x: 28.4, z: 56 },
-    { t: 'armchair', x: 4, z: 61.5, f: 'e', v: 1 },
-    { t: 'pots', x: 11, z: 57 },
-    // ---- Study (x 58..86, z 54..66)
-    { t: 'desk', x: 72, z: 60, w: 5, d: 2.4 },
-    { t: 'chair', x: 72, z: 62.6, f: 'n' },
-    { t: 'shelf', x: 62, z: 65.25, w: 5, d: 1.5, f: 'n' },
-    { t: 'shelf', x: 79, z: 65.25, w: 5, d: 1.5, f: 'n' },
-    { t: 'fireplace', x: 85.3, z: 59, w: 4, d: 1.4, f: 'w' },
-    { t: 'armchair', x: 64, z: 58, f: 's' },
-    { t: 'armchair', x: 81, z: 56.5, f: 'w' },
-    { t: 'globe', x: 60, z: 56 },
-    { t: 'books', x: 77, z: 62 },
-    // ---- Forgotten Chapel (secret, x 32..38, z 24..34)
-    { t: 'statue', x: 35, z: 25.4 },
-    { t: 'plant', x: 33.2, z: 32.8 },
-    { t: 'globe', x: 36.8, z: 32.6 },
-    // ---- Hidden Treasury (secret, x 50..56, z 24..34)
-    { t: 'statue', x: 53, z: 25.4 },
-    { t: 'pillar', x: 51.2, z: 32.8 },
-    { t: 'plant', x: 54.8, z: 32.8 },
-  ],
-  rugs: [
+  const secretDoors = asArr(source, r.secretDoors, 'secretDoors').map((entry, i): SecretDoor => {
+    const p = `secretDoors[${i}]`;
+    const a = asArr(source, entry, p);
+    if (a.length !== 4) bad(source, p, '[col, row, roomKey, side]');
+    const side = asNum(source, a[3], `${p}[3]`);
+    if (side !== -1 && side !== 1) bad(source, `${p}[3]`, '-1 or 1');
+    return [asNum(source, a[0], `${p}[0]`), asNum(source, a[1], `${p}[1]`), asStr(source, a[2], `${p}[2]`), side] as SecretDoor;
+  });
 
-    [37, 42, 51, 54, 'red'],
-    [9, 9, 33, 17, 'blue'],
-    [66, 57, 78, 64, 'red'],
-    [8, 29, 24, 37, 'green'],
-  ],
-  dock: { x: 44, z: 62.7 },
-  lights: [
-    { x: 44, y: 3.6, z: 50, int: 45, dist: 26, chands: [[44, 50, 1.2]] },
-    { x: 44, y: 3.4, z: 18, int: 22, dist: 20, chands: [[44, 14, 0.7], [44, 26, 0.7]] },
-    { x: 20, y: 3.6, z: 12, int: 35, dist: 22, chands: [[20, 12, 1.0]] },
-    { x: 72, y: 3.6, z: 33, int: 35, dist: 22, chands: [[72, 33, 1.2]] },
-  ],
-  paintings: [
-    [44, 2, 0, 2.6, 1.9, 0],
-    [40, 19, P2, 1.2, 1.5, 1],
-    [40, 25, P2, 1.2, 1.5, 2],
-    [40, 31.5, P2, 1.2, 1.5, 3],
-    [48, 22, -P2, 1.2, 1.5, 4],
-    [48, 30, -P2, 1.2, 1.5, 5],
-    [36, 36, 0, 1.6, 1.2, 2],
-    [52, 36, 0, 1.6, 1.2, 5],
-    [2, 33, P2, 1.6, 1.2, 1],
-    [86, 48, -P2, 1.6, 1.2, 3],
-  ],
-  windows: [
-    ...[6, 12, 20, 26].map((x) => [x, 66, PI] as [number, number, number]),
-    ...[29, 36].map((z) => [86, z, -P2] as [number, number, number]),
-    ...[37.5, 50.5].map((x) => [x, 64, PI] as [number, number, number]),
-    ...[56, 66, 78].map((x) => [x, 2, 0] as [number, number, number]),
-    [2, 47, P2],
-    [2, 37, P2],
-  ],
-  walls: { paper: 0x4a2d3c, wainscot: 0x2e1d14 },
-};
+  const doors = r.doors === undefined ? undefined : asArr(source, r.doors, 'doors').map((entry, i): Door => {
+    const p = `doors[${i}]`;
+    const a = asArr(source, entry, p);
+    if (a.length !== 5) bad(source, p, '[col, row, w, h, roomKey]');
+    return [asNum(source, a[0], `${p}[0]`), asNum(source, a[1], `${p}[1]`), asNum(source, a[2], `${p}[2]`), asNum(source, a[3], `${p}[3]`), asStr(source, a[4], `${p}[4]`)];
+  });
+  if (!map && !doors) bad(source, 'doors', 'present when the level has no map');
 
-// ------------------------------------------------------------------ Hollow Pines Lodge
-// A rambling lodge: a tall trophy gallery down the west side, an L-shaped great room,
-// a deck that wraps round the south-east, and the dock out in the mudroom.
-// world x = col*2, z = row*2
-const LODGE: LevelDef = fromMap({
-  key: 'lodge',
-  name: 'Hollow Pines Lodge',
-  blurb: 'A hunting lodge in the woods. Muddy boots, every one of them.',
-  map: [
-    '############################################',
-    '#TTTTT#BBBBBBBBBB#KKKKKKKKKKK#XXXXX#SSSSSSS#',
-    '#TTTTT#BBBBBBBBBB#KKKKKKKKKKK#XXXXX#SSSSSSS#',
-    '#TTTTTtBBBBBBBBBBbKKKKKKKKKKK#XXXXX#SSSSSSS#',
-    '#TTTTTtBBBBBBBBBBbKKKKKKKKKKK#XXXXX#SSSSSSS#',
-    '#TTTTTtBBBBBBBBBBbKKKKKKKKKKK#XXXXX#SSSSSSS#',
-    '#TTTTT#BBBBBBBBBB#KKKKKKKKKKK#######SSSSSSS#',
-    '#TTTTT#BBBBBBBBBB#KKKKKKKKKKK#########sss###',
-    '#TTTTT####bbb#########kkkk####NNNNNNNNNNNNN#',
-    '#TTTTT#RRRRRRRRRRRRRRRRRRRRRR#NNNNNNNNNNNNN#',
-    '#TTTTT#RRRRRRRRRRRRRRRRRRRRRR#NNNNNNNNNNNNN#',
-    '#TTTTTtRRRRRRRRRRRRRRRRRRRRRRnNNNNNNNNNNNNN#',
-    '#TTTTTtRRRRRRRRRRRRRRRRRRRRRRnNNNNNNNNNNNNN#',
-    '#TTTTTtRRRRRRRRRRRRRRRRRRRRRRnNNNNNNNNNNNNN#',
-    '#TTTTT#RRRRRRRRRRRRRRRRRRRRRR#NNNNNNNNNNNNN#',
-    '#TTTTT#RRRRRRRRRRRRRRRRRRRRRR#NNNNNNNNNNNNN#',
-    '#TTTTT#####ggg#####RRRRRRRRRR#NNNNNNNNNNNNN#',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#########ppp###',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#YYYYY#PPPPPPP#',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#YYYYY#PPPPPPP#',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#YYYYY#PPPPPPP#',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#YYYYY#PPPPPPP#',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#YYYYY#PPPPPPP#',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#######PPPPPPP#',
-    '#TTTTT#GGGGGGGGGGG#RRRRRRRRRR#######PPPPPPP#',
-    '##mmm#####gggg########pppp##########PPPPPPP#',
-    '#MMMMMMMMMMMMMMMMM#PPPPPPPPPPPPPPPPPPPPPPPP#',
-    '#MMMMMMMMMMMMMMMMM#PPPPPPPPPPPPPPPPPPPPPPPP#',
-    '#MMMMMMMMMMMMMMMMMmPPPPPPPPPPPPPPPPPPPPPPPP#',
-    '#MMMMMMMMMMMMMMMMMmPPPPPPPPPPPPPPPPPPPPPPPP#',
-    '#MMMMMMMMMMMMMMMMMmPPPPPPPPPPPPPPPPPPPPPPPP#',
-    '#MMMMMMMMMMMMMMMMM#PPPPPPPPPPPPPPPPPPPPPPPP#',
-    '#MMMMMMMMMMMMMMMMM#PPPPPPPPPPPPPPPPPPPPPPPP#',
-    '############################################',
-  ],
-  rooms: [
-    { key: 'M', name: 'Mudroom', floor: 'terracotta', dust: 1.0, trails: 12, patches: 10 },
-    { key: 'T', name: 'Trophy Gallery', floor: 'carpetV', dust: 0.6, trails: 6, patches: 4 },
-    { key: 'B', name: 'Bunk Room', floor: 'carpetH', dust: 0.6, trails: 5, patches: 4 },
-    { key: 'K', name: 'Camp Kitchen', floor: 'checker', dust: 0.6, trails: 6, patches: 6 },
-    { key: 'S', name: 'Sauna', floor: 'marble', dust: 0.55, trails: 3, patches: 4 },
-    { key: 'R', name: 'Great Room', floor: 'darkwood', dust: 0.8, trails: 12, patches: 10 },
-    { key: 'N', name: 'Dining Hall', floor: 'parquet', dust: 0.55, trails: 6, patches: 4 },
-    { key: 'G', name: 'Game Room', floor: 'greencarpet', dust: 0.5, trails: 5, patches: 3 },
-    { key: 'P', name: 'Wraparound Deck', floor: 'lightwood', dust: 0.85, trails: 10, patches: 8 },
-    { key: 'X', name: 'Moonshine Still', floor: 'darkwood', dust: 1.0, trails: 3, patches: 5, secret: true },
-    { key: 'Y', name: 'Poacher\'s Den', floor: 'terracotta', dust: 1.0, trails: 3, patches: 5, secret: true },
-  ],
-  secretDoors: [
-    [29, 3, 'X', -1], // east wall of the Camp Kitchen
-    [35, 20, 'Y', 1], // west wall of the deck
-  ],
-  furniture: [
-    // ---- Mudroom (x 2..36, z 52..66), dock at x 14
-    { t: 'counter', x: 2.8, z: 59, w: 6, d: 1.4, f: 'e', v: 1 },
-    { t: 'shelf', x: 32, z: 52.75, w: 5, d: 1.5, f: 's' },
-    { t: 'plant', x: 34.5, z: 64.5 },
-    { t: 'pots', x: 28, z: 63 },
-    { t: 'books', x: 26, z: 58 },
-    { t: 'tipchair', x: 21, z: 56 },
-    // ---- Trophy Gallery (x 2..12, z 2..50)
-    { t: 'statue', x: 3.4, z: 16 },
-    { t: 'statue', x: 3.4, z: 34 },
-    { t: 'shelf', x: 2.75, z: 43, w: 5, d: 1.5, f: 'e' },
-    { t: 'clock', x: 11.2, z: 33, f: 'w' },
-    { t: 'armchair', x: 9, z: 18, f: 'w' },
-    { t: 'books', x: 7, z: 30 },
-    { t: 'tipchair', x: 8, z: 39 },
-    { t: 'plant', x: 10.5, z: 3.5 },
-    // ---- Bunk Room (x 14..34, z 2..16)
-    { t: 'sofa', x: 19, z: 3.2, w: 4.5, d: 1.7, f: 's' },
-    { t: 'sofa', x: 29, z: 3.2, w: 4.5, d: 1.7, f: 's' },
-    { t: 'armchair', x: 31, z: 13, f: 'w' },
-    { t: 'books', x: 24, z: 9 },
-    { t: 'tipchair', x: 17, z: 12 },
-    // ---- Camp Kitchen (x 36..58, z 2..16)
-    { t: 'counter', x: 41, z: 2.8, w: 6, d: 1.6, f: 's' },
-    { t: 'stove', x: 45.5, z: 2.8, w: 3, d: 1.6, f: 's' },
-    { t: 'counter', x: 50.5, z: 2.8, w: 5, d: 1.6, f: 's' },
-    { t: 'fridge', x: 56, z: 3.2, w: 2.6, d: 2.2, f: 's' },
-    { t: 'island', x: 46, z: 10.5, w: 7, d: 2.6 },
-    { t: 'pots', x: 39, z: 13 },
-    { t: 'tipchair', x: 55, z: 13 },
-    // ---- Sauna (x 72..86, z 2..14)
-    { t: 'fountain', x: 79, z: 6 },
-    { t: 'plant', x: 73.5, z: 3.5 },
-    { t: 'plant', x: 84.5, z: 3.5 },
-    { t: 'pots', x: 84.5, z: 12 },
-    { t: 'armchair', x: 74, z: 12, f: 'e', v: 1 },
-    // ---- Great Room (bar x 14..58, z 18..32; south leg x 38..58, z 32..50)
-    { t: 'fireplace', x: 34, z: 18.7, w: 4, d: 1.4, f: 's' },
-    { t: 'sofa', x: 34, z: 25, w: 4.5, d: 1.7, f: 'n' },
-    { t: 'armchair', x: 16, z: 20, f: 'e' },
-    { t: 'roundtable', x: 50, z: 40, w: 3.6 },
-    { t: 'clock', x: 57.2, z: 36, f: 'w' },
-    { t: 'plant', x: 39.5, z: 48.5 },
-    { t: 'plant', x: 56.5, z: 48.5 },
-    { t: 'tipchair', x: 26, z: 28 },
-    { t: 'books', x: 44, z: 36 },
-    { t: 'vase', x: 41, z: 30 },
-    // ---- Dining Hall (x 60..86, z 16..34)
-    { t: 'table', x: 73, z: 25, w: 10, d: 3.4, h: 1.7 },
-    { t: 'chair', x: 69, z: 22.4, f: 's' },
-    { t: 'chair', x: 73, z: 22.4, f: 's' },
-    { t: 'chair', x: 77, z: 22.4, f: 's' },
-    { t: 'chair', x: 69, z: 27.6, f: 'n' },
-    { t: 'chair', x: 77, z: 27.6, f: 'n' },
-    { t: 'counter', x: 65, z: 16.8, w: 6, d: 1.4, f: 's', v: 1 },
-    { t: 'clock', x: 85.2, z: 19.5, f: 'w' },
-    { t: 'plant', x: 61.5, z: 32.5 },
-    { t: 'vase', x: 84, z: 32 },
-    { t: 'tipchair', x: 66, z: 31 },
-    // ---- Game Room (x 14..36, z 34..50)
-    { t: 'table', x: 28, z: 42, w: 6, d: 3.4, h: 1.7 },
-    { t: 'armchair', x: 16, z: 37, f: 'e' },
-    { t: 'globe', x: 34, z: 36.5 },
-    { t: 'frame', x: 33, z: 47 },
-    { t: 'plant', x: 15.5, z: 48.5 },
-    // ---- Wraparound Deck (east arm x 72..86, z 36..66; south arm x 38..72, z 52..66)
-    { t: 'plant', x: 85, z: 37.5 },
-    { t: 'plant', x: 85, z: 64.5 },
-    { t: 'plant', x: 39.5, z: 64.5 },
-    { t: 'armchair', x: 84.6, z: 48, f: 'w' },
-    { t: 'armchair', x: 84.6, z: 54, f: 'w' },
-    { t: 'roundtable', x: 79, z: 60, w: 2.6 },
-    { t: 'pots', x: 60, z: 64.5 },
-    { t: 'books', x: 56, z: 58 },
-    { t: 'tipchair', x: 66, z: 56 },
-    { t: 'vase', x: 47, z: 63.5 },
-    // ---- Moonshine Still (secret, x 60..70, z 2..12)
-    { t: 'statue', x: 65, z: 3.4 },
-    { t: 'pots', x: 68, z: 10 },
-    { t: 'plant', x: 61.5, z: 10.5 },
-    // ---- Poacher's Den (secret, x 60..70, z 36..46)
-    { t: 'statue', x: 65, z: 37.4 },
-    { t: 'pillar', x: 61.2, z: 44.8 },
-    { t: 'globe', x: 67.5, z: 44.4 },
-  ],
-  rugs: [
-    [26, 21, 42, 29, 'red'],
-    [64, 20, 84, 30, 'green'],
-    [18, 38, 36, 47, 'blue'],
-  ],
-  dock: { x: 14, z: 64.7 },
-  lights: [
-    { x: 30, y: 3.6, z: 25, int: 40, dist: 26, chands: [[30, 25, 1.1]] },
-    { x: 48, y: 3.6, z: 41, int: 30, dist: 20, chands: [[48, 41, 0.9]] },
-    { x: 73, y: 3.6, z: 25, int: 30, dist: 20, chands: [[73, 25, 1.0]] },
-    { x: 7, y: 3.4, z: 26, int: 24, dist: 26, chands: [[7, 14, 0.6], [7, 38, 0.6]] },
-    { x: 18, y: 3.6, z: 59, int: 34, dist: 24, chands: [[18, 59, 1.0]] },
-  ],
-  paintings: [
-    [2, 9, P2, 1.2, 1.5, 0],
-    [2, 25, P2, 1.2, 1.5, 1],
-    [38, 40, P2, 1.2, 1.5, 2],
-    [70, 16, 0, 1.6, 1.2, 3],
-    [20, 34, 0, 1.4, 1.1, 4],
-    [26, 18, 0, 1.4, 1.1, 5],
-  ],
-  windows: [
-    [24, 2, 0], [79, 2, 0],
-    [2, 21, P2], [2, 29, P2], [2, 54, P2],
-    [86, 9, -P2], [86, 26, -P2], [86, 41, -P2], [86, 60, -P2],
-    [6, 66, PI], [28, 66, PI], [44, 66, PI], [58, 66, PI], [72, 66, PI],
-  ],
-  walls: { paper: 0x34432c, wainscot: 0x4a2e1a },
-});
+  const furniture = asArr(source, r.furniture, 'furniture').map((entry, i): FurnDef => {
+    const p = `furniture[${i}]`;
+    const f = asObj(source, entry, p);
+    const out: FurnDef = { t: asStr(source, f.t, `${p}.t`), x: asNum(source, f.x, `${p}.x`), z: asNum(source, f.z, `${p}.z`) };
+    for (const k of ['w', 'd', 'h', 'v', 'ry'] as const) {
+      const v = optNum(source, f[k], `${p}.${k}`);
+      if (v !== undefined) out[k] = v;
+    }
+    if (f.f !== undefined) {
+      const facing = asStr(source, f.f, `${p}.f`);
+      if (!FACINGS.has(facing as Facing)) bad(source, `${p}.f`, 'n, s, e or w');
+      out.f = facing as Facing;
+    }
+    if (f.fallen !== undefined) out.fallen = asBool(source, f.fallen, `${p}.fallen`);
+    return out;
+  });
 
-// ------------------------------------------------------------------ The Gilded Grand Hotel
-// A ballroom across the top, numbered guest rooms off one long corridor, and a vast lobby
-// in the south-east with the dock by the front doors.
-const HOTEL: LevelDef = fromMap({
-  key: 'hotel',
-  name: 'The Gilded Grand Hotel',
-  blurb: 'Five stars, zero cleaners. The guests tracked in half the city.',
-  map: [
-    '############################################',
-    '#WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW#RRRRRRRRRRR#',
-    '#WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW#RRRRRRRRRRR#',
-    '#WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWwRRRRRRRRRRR#',
-    '#WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWwRRRRRRRRRRR#',
-    '#WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWwRRRRRRRRRRR#',
-    '#WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW#RRRRRRRRRRR#',
-    '#WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW#RRRRRRRRRRR#',
-    '###aaa#####ddd#####eee##########RRRRRRRRRRR#',
-    '#AAAAAAA#DDDDDDD#EEEEEEE#YYYYY##RRRRRRRRRRR#',
-    '#AAAAAAA#DDDDDDD#EEEEEEE#YYYYY##RRRRRRRRRRR#',
-    '#AAAAAAA#DDDDDDD#EEEEEEE#YYYYY##RRRRRRRRRRR#',
-    '#AAAAAAA#DDDDDDD#EEEEEEE#YYYYY##RRRRRRRRRRR#',
-    '#AAAAAAA#DDDDDDD#EEEEEEE#YYYYY##RRRRRRRRRRR#',
-    '###aaa#####ddd#####eee##############rrr#####',
-    '#CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC#',
-    '#CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC#',
-    '#CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC#',
-    '####uuu#######lll############oooo###########',
-    '#UUUUUUUUU#LLLLLLLLL#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#UUUUUUUUU#LLLLLLLLL#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#UUUUUUUUU#LLLLLLLLL#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#UUUUUUUUU#LLLLLLLLL#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#UUUUUUUUU#LLLLLLLLL#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#UUUUUUUUU#LLLLLLLLL#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#######bbb####bbb####OOOOOOOOOOOOOOOOOOOOOO#',
-    '#######BBBBBBBBBBBBB#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#XXXXX#BBBBBBBBBBBBB#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#XXXXX#BBBBBBBBBBBBBbOOOOOOOOOOOOOOOOOOOOOO#',
-    '#XXXXX#BBBBBBBBBBBBBbOOOOOOOOOOOOOOOOOOOOOO#',
-    '#XXXXX#BBBBBBBBBBBBBbOOOOOOOOOOOOOOOOOOOOOO#',
-    '#XXXXX#BBBBBBBBBBBBB#OOOOOOOOOOOOOOOOOOOOOO#',
-    '#######BBBBBBBBBBBBB#OOOOOOOOOOOOOOOOOOOOOO#',
-    '############################################',
-  ],
-  rooms: [
-    { key: 'O', name: 'Grand Lobby', floor: 'marble', dust: 1.0, trails: 18, patches: 14 },
-    { key: 'C', name: 'Long Corridor', floor: 'carpetH', dust: 0.9, trails: 12, patches: 5 },
-    { key: 'W', name: 'Ballroom', floor: 'lightwood', dust: 0.5, trails: 8, patches: 4 },
-    { key: 'R', name: 'Rooftop Restaurant', floor: 'checker', dust: 0.7, trails: 7, patches: 7 },
-    { key: 'A', name: 'Room 101', floor: 'carpetV', dust: 0.6, trails: 3, patches: 3 },
-    { key: 'D', name: 'Room 102', floor: 'parquet', dust: 0.6, trails: 3, patches: 3 },
-    { key: 'E', name: 'Room 103', floor: 'greencarpet', dust: 0.6, trails: 3, patches: 3 },
-    { key: 'U', name: 'Spa', floor: 'terracotta', dust: 0.55, trails: 4, patches: 5 },
-    { key: 'L', name: 'Library Lounge', floor: 'darkwood', dust: 0.45, trails: 4, patches: 3 },
-    { key: 'B', name: 'Piano Bar', floor: 'parquet', dust: 0.7, trails: 6, patches: 6 },
-    { key: 'X', name: 'Lost Luggage Room', floor: 'parquet', dust: 1.0, trails: 3, patches: 5, secret: true },
-    { key: 'Y', name: 'Hotel Vault', floor: 'marble', dust: 1.0, trails: 3, patches: 5, secret: true },
-  ],
-  secretDoors: [
-    [24, 11, 'Y', -1], // east wall of Room 103
-    [6, 29, 'X', 1], // west wall of the Piano Bar
-  ],
-  furniture: [
-    // ---- Grand Lobby (x 42..86, z 38..66), dock at x 64
-    { t: 'fountain', x: 64, z: 48 },
-    { t: 'counter', x: 76, z: 38.8, w: 8, d: 1.6, f: 's' },
-    { t: 'sofa', x: 50, z: 52, w: 4.5, d: 1.7, f: 'e' },
-    { t: 'sofa', x: 78, z: 52, w: 4.5, d: 1.7, f: 'w' },
-    { t: 'plant', x: 43.5, z: 39.5 },
-    { t: 'plant', x: 84.5, z: 39.5 },
-    { t: 'plant', x: 43.5, z: 64.5 },
-    { t: 'plant', x: 84.5, z: 64.5 },
-    { t: 'clock', x: 85.2, z: 50, f: 'w' },
-    { t: 'books', x: 56, z: 60 },
-    { t: 'tipchair', x: 72, z: 58 },
-    { t: 'vase', x: 48, z: 46 },
-    // ---- Long Corridor (x 2..86, z 30..36)
-    { t: 'plant', x: 3.5, z: 33 },
-    { t: 'plant', x: 84.5, z: 33 },
-    { t: 'table', x: 17, z: 30.7, w: 3.2, d: 1.1, h: 0.9 },
-    { t: 'table', x: 33, z: 30.7, w: 3.2, d: 1.1, h: 0.9 },
-    { t: 'table', x: 56, z: 30.7, w: 3.2, d: 1.1, h: 0.9 },
-    { t: 'frame', x: 66, z: 31 },
-    { t: 'vase', x: 48, z: 34.5 },
-    // ---- Ballroom (x 2..62, z 2..16)
-    { t: 'piano', x: 10, z: 8 },
-    { t: 'pillar', x: 22, z: 9 },
-    { t: 'pillar', x: 34, z: 9 },
-    { t: 'pillar', x: 48, z: 9 },
-    { t: 'chair', x: 26, z: 3.2, f: 's' },
-    { t: 'chair', x: 29, z: 3.2, f: 's' },
-    { t: 'chair', x: 38, z: 3.2, f: 's' },
-    { t: 'chair', x: 41, z: 3.2, f: 's' },
-    { t: 'tipchair', x: 54, z: 12 },
-    { t: 'frame', x: 55, z: 3 },
-    { t: 'plant', x: 60.5, z: 3.5 },
-    // ---- Rooftop Restaurant (x 64..86, z 2..28)
-    { t: 'table', x: 70, z: 8, w: 3.2, d: 3.2 },
-    { t: 'chair', x: 70, z: 5.6, f: 's' },
-    { t: 'chair', x: 70, z: 10.4, f: 'n' },
-    { t: 'table', x: 80, z: 8, w: 3.2, d: 3.2 },
-    { t: 'chair', x: 80, z: 5.6, f: 's' },
-    { t: 'chair', x: 80, z: 10.4, f: 'n' },
-    { t: 'table', x: 70, z: 20, w: 3.2, d: 3.2 },
-    { t: 'chair', x: 70, z: 17.6, f: 's' },
-    { t: 'chair', x: 70, z: 22.4, f: 'n' },
-    { t: 'table', x: 80, z: 20, w: 3.2, d: 3.2 },
-    { t: 'chair', x: 80, z: 17.6, f: 's' },
-    { t: 'chair', x: 80, z: 22.4, f: 'n' },
-    { t: 'tipchair', x: 75, z: 14 },
-    { t: 'plant', x: 85, z: 26.5 },
-    { t: 'plant', x: 65.5, z: 26.5 },
-    // ---- Room 101 (x 2..16, z 18..28)
-    { t: 'sofa', x: 3.9, z: 23, w: 4.5, d: 1.7, f: 'e' },
-    { t: 'armchair', x: 14, z: 20, f: 'w' },
-    { t: 'books', x: 9, z: 24 },
-    // ---- Room 102 (x 18..32, z 18..28)
-    { t: 'sofa', x: 30.1, z: 23, w: 4.5, d: 1.7, f: 'w' },
-    { t: 'armchair', x: 20, z: 26.4, f: 'e' },
-    { t: 'vase', x: 20, z: 19.6 },
-    // ---- Room 103 (x 34..48, z 18..28)
-    { t: 'sofa', x: 35.9, z: 23, w: 4.5, d: 1.7, f: 'e' },
-    { t: 'tipchair', x: 45, z: 26.4 },
-    { t: 'plant', x: 46.5, z: 19.5 },
-    // ---- Hotel Vault (secret, x 50..60, z 18..28)
-    { t: 'statue', x: 55, z: 19.4 },
-    { t: 'pillar', x: 58.8, z: 26.8 },
-    { t: 'plant', x: 51.5, z: 26.5 },
-    // ---- Spa (x 2..20, z 38..50)
-    { t: 'fountain', x: 7, z: 44 },
-    { t: 'plant', x: 3.5, z: 39.5 },
-    { t: 'plant', x: 18.5, z: 39.5 },
-    { t: 'pots', x: 3.5, z: 48.5 },
-    { t: 'armchair', x: 16, z: 45, f: 'w', v: 1 },
-    // ---- Library Lounge (x 22..40, z 38..50)
-    { t: 'shelf', x: 24.6, z: 38.75, w: 4.4, d: 1.5, f: 's' },
-    { t: 'shelf', x: 22.75, z: 45, w: 4, d: 1.5, f: 'e' },
-    { t: 'globe', x: 38, z: 40 },
-    { t: 'armchair', x: 37, z: 47, f: 'w' },
-    { t: 'books', x: 31, z: 44 },
-    // ---- Piano Bar (x 14..40, z 52..66)
-    { t: 'counter', x: 27, z: 65.2, w: 8, d: 1.6, f: 'n' },
-    { t: 'chair', x: 24, z: 62.4, f: 's' },
-    { t: 'chair', x: 27, z: 62.4, f: 's' },
-    { t: 'chair', x: 30, z: 62.4, f: 's' },
-    { t: 'roundtable', x: 34, z: 55, w: 2.6 },
-    { t: 'tipchair', x: 18, z: 60 },
-    { t: 'plant', x: 38.5, z: 53.5 },
-    { t: 'books', x: 25, z: 56 },
-    // ---- Lost Luggage Room (secret, x 2..12, z 54..64)
-    { t: 'statue', x: 7, z: 55.4 },
-    { t: 'plant', x: 3.5, z: 62.5 },
-    { t: 'pots', x: 10, z: 62.5 },
-  ],
-  rugs: [
-    [54, 53, 74, 61, 'red'],
-    [26, 42, 38, 48, 'green'],
-    [5, 21, 13, 27, 'blue'],
-  ],
-  dock: { x: 64, z: 64.7 },
-  lights: [
-    { x: 32, y: 3.6, z: 9, int: 40, dist: 28, chands: [[20, 9, 1.0], [44, 9, 1.0]] },
-    { x: 75, y: 3.6, z: 14, int: 32, dist: 22, chands: [[75, 14, 1.0]] },
-    { x: 44, y: 3.4, z: 33, int: 26, dist: 30, chands: [[22, 33, 0.6], [66, 33, 0.6]] },
-    { x: 64, y: 3.6, z: 50, int: 45, dist: 26, chands: [[64, 50, 1.2]] },
-    { x: 27, y: 3.6, z: 58, int: 30, dist: 20, chands: [[27, 58, 0.9]] },
-  ],
-  paintings: [
-    [14, 2, 0, 1.6, 1.2, 0],
-    [48, 2, 0, 1.6, 1.2, 1],
-    [17, 30, 0, 1.2, 1.0, 2],
-    [33, 30, 0, 1.2, 1.0, 3],
-    [56, 30, 0, 1.2, 1.0, 4],
-    [50, 38, 0, 1.6, 1.2, 5],
-    [83, 38, 0, 1.2, 1.0, 0],
-  ],
-  windows: [
-    [30, 2, 0], [68, 2, 0], [80, 2, 0],
-    [2, 23, P2], [2, 44, P2],
-    [86, 14, -P2], [86, 46, -P2], [86, 58, -P2],
-    [50, 66, PI], [78, 66, PI],
-  ],
-  walls: { paper: 0x23304f, wainscot: 0x1c1712 },
-});
+  const rugs = asArr(source, r.rugs, 'rugs').map((entry, i): Rug => {
+    const p = `rugs[${i}]`;
+    const a = asArr(source, entry, p);
+    if (a.length !== 5) bad(source, p, '[x0, z0, x1, z1, color]');
+    return [asNum(source, a[0], `${p}[0]`), asNum(source, a[1], `${p}[1]`), asNum(source, a[2], `${p}[2]`), asNum(source, a[3], `${p}[3]`), asStr(source, a[4], `${p}[4]`)];
+  });
 
-// ------------------------------------------------------------------ Rustvale Ironworks
-const IRONWORKS: LevelDef = fromMap({
-  key: 'ironworks',
-  name: 'Rustvale Ironworks',
-  blurb: 'Smokestacks, grease, and a century of soot. Mind the molten bits.',
-  map: [
-    '############################################',
-    '#MMMMMMMMMMMMMM#AAAAAAAAAAA#######BBBBBBBBB#',
-    '#MMMMMMMMMMMMMM#AAAAAAAAAAA#XXXXX#BBBBBBBBB#',
-    '#MMMMMMMMMMMMMM#AAAAAAAAAAA#XXXXX#BBBBBBBBB#',
-    '#MMMMMMMMMMMMMMaAAAAAAAAAAA#XXXXX#BBBBBBBBB#',
-    '#MMMMMMMMMMMMMM#AAAAAAAAAAA#XXXXX#BBBBBBBBB#',
-    '#MMMMMMMMMMMMMM#AAAAAAAAAAA#XXXXX#BBBBBBBBB#',
-    '#MMMMMMMMMMMMMM#AAAAAAAAAAA#######BBBBBBBBB#',
-    '######s#############f#################o#####',
-    '#SSSSSSSSSSSS#FFFFFFFFFFFFF#######OOOOOOOOO#',
-    '#SSSSSSSSSSSS#FFFFFFFFFFFFF#YYYYY#OOOOOOOOO#',
-    '#SSSSSSSSSSSS#FFFFFFFFFFFFF#YYYYY#OOOOOOOOO#',
-    '#SSSSSSSSSSSSfFFFFFFFFFFFFF#YYYYY#OOOOOOOOO#',
-    '#SSSSSSSSSSSS#FFFFFFFFFFFFF#YYYYY#OOOOOOOOO#',
-    '#SSSSSSSSSSSS#FFFFFFFFFFFFF#YYYYY#OOOOOOOOO#',
-    '#SSSSSSSSSSSS#FFFFFFFFFFFFF#######OOOOOOOOO#',
-    '######c#############d#################l#####',
-    '#CCCCCCCCCCCCCC#DDDDDDDDDDDD#LLLLLLLLLLLLLL#',
-    '#CCCCCCCCCCCCCC#DDDDDDDDDDDD#LLLLLLLLLLLLLL#',
-    '#CCCCCCCCCCCCCC#DDDDDDDDDDDD#LLLLLLLLLLLLLL#',
-    '#CCCCCCCCCCCCCCdDDDDDDDDDDDDlLLLLLLLLLLLLLL#',
-    '#CCCCCCCCCCCCCC#DDDDDDDDDDDD#LLLLLLLLLLLLLL#',
-    '#CCCCCCCCCCCCCC#DDDDDDDDDDDD#LLLLLLLLLLLLLL#',
-    '#CCCCCCCCCCCCCC#DDDDDDDDDDDD#LLLLLLLLLLLLLL#',
-    '#CCCCCCCCCCCCCC#DDDDDDDDDDDD#LLLLLLLLLLLLLL#',
-    '######p#############p########LLLLLLLLLLLLLL#',
-    '#PPPPPPPPPPPPPPPPPPPPPPPPPPP#LLLLLLLLLLLLLL#',
-    '#PPPPPPPPPPPPPPPPPPPPPPPPPPP#LLLLLLLLLLLLLL#',
-    '#PPPPPPPPPPPPPPPPPPPPPPPPPPP#LLLLLLLLLLLLLL#',
-    '#PPPPPPPPPPPPPPPPPPPPPPPPPPPlLLLLLLLLLLLLLL#',
-    '#PPPPPPPPPPPPPPPPPPPPPPPPPPP#LLLLLLLLLLLLLL#',
-    '#PPPPPPPPPPPPPPPPPPPPPPPPPPP#LLLLLLLLLLLLLL#',
-    '#PPPPPPPPPPPPPPPPPPPPPPPPPPP#LLLLLLLLLLLLLL#',
-    '############################################',
-  ],
-  rooms: [
-    { key: 'L', name: 'Loading Bay', floor: 'lightwood', dust: 1.0, trails: 16, patches: 14 },
-    { key: 'M', name: 'Machine Shop', floor: 'checker', dust: 0.7, trails: 8, patches: 8 },
-    { key: 'A', name: 'Assembly Line', floor: 'checker', dust: 0.7, trails: 8, patches: 8 },
-    { key: 'B', name: 'Boiler Room', floor: 'terracotta', dust: 0.8, trails: 6, patches: 8 },
-    { key: 'S', name: 'Tool Crib', floor: 'darkwood', dust: 0.5, trails: 4, patches: 4 },
-    { key: 'F', name: 'Foundry Floor', floor: 'terracotta', dust: 1.0, trails: 12, patches: 12 },
-    { key: 'O', name: 'Foreman\'s Office', floor: 'parquet', dust: 0.45, trails: 4, patches: 3 },
-    { key: 'C', name: 'Canteen', floor: 'lightwood', dust: 0.6, trails: 6, patches: 6 },
-    { key: 'D', name: 'Locker Room', floor: 'checker', dust: 0.6, trails: 5, patches: 5 },
-    { key: 'P', name: 'Scrap Yard', floor: 'darkwood', dust: 0.85, trails: 10, patches: 10 },
-    { key: 'X', name: 'Smuggler\'s Cache', floor: 'darkwood', dust: 1.0, trails: 3, patches: 5, secret: true },
-    { key: 'Y', name: 'Foreman\'s Safe', floor: 'marble', dust: 1.0, trails: 3, patches: 5, secret: true },
-  ],
-  secretDoors: [
-    [27, 4, 'X', -1],
-    [33, 12, 'Y', 1],
-  ],
-  furniture: [
-    { t: 'machine', x: 8, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 14, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 20, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'shelf', x: 2.75, z: 9, w: 5, d: 1.5, f: 'e' },
-    { t: 'counter', x: 29.2, z: 5, w: 4, d: 1.6, f: 'w' },
-    { t: 'table', x: 12, z: 10, w: 5, d: 2.6 },
-    { t: 'chair', x: 12, z: 7.8, f: 's' },
-    { t: 'chair', x: 12, z: 12.2, f: 'n' },
-    { t: 'tipchair', x: 18, z: 12 },
-    { t: 'books', x: 22, z: 12 },
-    { t: 'barrel', x: 24, z: 14 },
-    { t: 'crate', x: 6, z: 13, w: 2, d: 2 },
-    { t: 'clock', x: 26, z: 2.4, f: 's' },
-    { t: 'machine', x: 38, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 44, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 50, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'counter', x: 32.8, z: 5.5, w: 4, d: 1.6, f: 'e' },
-    { t: 'table', x: 43, z: 10, w: 6, d: 2.6 },
-    { t: 'chair', x: 43, z: 7.8, f: 's' },
-    { t: 'chair', x: 43, z: 12.2, f: 'n' },
-    { t: 'pots', x: 36, z: 12 },
-    { t: 'books', x: 50, z: 12 },
-    { t: 'barrel', x: 52, z: 14 },
-    { t: 'crate', x: 34, z: 13, w: 2, d: 2 },
-    { t: 'clock', x: 36, z: 15.6, f: 'n' },
-    { t: 'statue', x: 61, z: 5.5 },
-    { t: 'barrel', x: 57.5, z: 12.5 },
-    { t: 'crate', x: 64.5, z: 12.5, w: 2, d: 2 },
-    { t: 'pots', x: 61, z: 10 },
-    { t: 'fireplace', x: 77, z: 2.7, w: 4, d: 1.4, f: 's' },
-    { t: 'machine', x: 71, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 83, z: 3.0, w: 3, d: 2, f: 's' },
-    { t: 'counter', x: 68.8, z: 10, w: 5, d: 1.6, f: 'e' },
-    { t: 'table', x: 77, z: 10, w: 5, d: 2.6 },
-    { t: 'chair', x: 77, z: 7.8, f: 's' },
-    { t: 'chair', x: 77, z: 12.2, f: 'n' },
-    { t: 'books', x: 72, z: 13 },
-    { t: 'tipchair', x: 82, z: 13 },
-    { t: 'barrel', x: 84.5, z: 14 },
-    { t: 'crate', x: 70, z: 14.5, w: 2, d: 2 },
-    { t: 'clock', x: 85.6, z: 9, f: 'w' },
-    { t: 'shelf', x: 5, z: 18.75, w: 5, d: 1.5, f: 's' },
-    { t: 'shelf', x: 18, z: 18.75, w: 5, d: 1.5, f: 's' },
-    { t: 'counter', x: 2.8, z: 25, w: 5, d: 1.6, f: 'e' },
-    { t: 'table', x: 14, z: 25, w: 5, d: 2.6 },
-    { t: 'chair', x: 14, z: 22.8, f: 's' },
-    { t: 'chair', x: 14, z: 27.2, f: 'n' },
-    { t: 'pots', x: 8, z: 25 },
-    { t: 'books', x: 20, z: 28 },
-    { t: 'barrel', x: 23, z: 20 },
-    { t: 'crate', x: 6, z: 30, w: 2, d: 2 },
-    { t: 'machine', x: 34, z: 19.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 46, z: 19.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 52, z: 19.0, w: 3, d: 2, f: 's' },
-    { t: 'fireplace', x: 34, z: 31.3, w: 4, d: 1.4, f: 'n' },
-    { t: 'counter', x: 53.2, z: 25, w: 5, d: 1.6, f: 'w' },
-    { t: 'table', x: 41, z: 25, w: 6, d: 2.6 },
-    { t: 'chair', x: 41, z: 22.8, f: 's' },
-    { t: 'chair', x: 41, z: 27.2, f: 'n' },
-    { t: 'tipchair', x: 36, z: 28 },
-    { t: 'pots', x: 48, z: 28 },
-    { t: 'barrel', x: 30, z: 28 },
-    { t: 'crate', x: 30, z: 21, w: 2, d: 2 },
-    { t: 'frame', x: 50, z: 22 },
-    { t: 'statue', x: 61, z: 21.5 },
-    { t: 'barrel', x: 57.5, z: 28.5 },
-    { t: 'crate', x: 64.5, z: 28.5, w: 2, d: 2 },
-    { t: 'books', x: 61, z: 25 },
-    { t: 'desk', x: 77, z: 25, w: 5, d: 2.4 },
-    { t: 'chair', x: 77, z: 27.1, f: 'n' },
-    { t: 'shelf', x: 68.75, z: 25, w: 5, d: 1.5, f: 'e' },
-    { t: 'shelf', x: 85.25, z: 25, w: 5, d: 1.5, f: 'w' },
-    { t: 'counter', x: 71, z: 18.8, w: 5, d: 1.6, f: 's' },
-    { t: 'books', x: 77, z: 21 },
-    { t: 'tipchair', x: 82, z: 21 },
-    { t: 'frame', x: 71, z: 28 },
-    { t: 'plant', x: 84.5, z: 19.5 },
-    { t: 'clock', x: 77, z: 31.6, f: 'n' },
-    { t: 'counter', x: 22, z: 34.8, w: 8, d: 1.6, f: 's' },
-    { t: 'island', x: 16, z: 42, w: 8, d: 2.4 },
-    { t: 'table', x: 8, z: 42, w: 3.2, d: 3.2 },
-    { t: 'chair', x: 8, z: 39.4, f: 's' },
-    { t: 'chair', x: 8, z: 44.6, f: 'n' },
-    { t: 'roundtable', x: 24, z: 42, w: 2.6 },
-    { t: 'tipchair', x: 16, z: 38 },
-    { t: 'pots', x: 24, z: 46 },
-    { t: 'books', x: 8, z: 47 },
-    { t: 'plant', x: 3.5, z: 35.5 },
-    { t: 'clock', x: 16, z: 49.6, f: 'n' },
-    { t: 'fridge', x: 34, z: 35.1, w: 2.6, d: 2.2, f: 's' },
-    { t: 'fridge', x: 38, z: 35.1, w: 2.6, d: 2.2, f: 's' },
-    { t: 'counter', x: 55.2, z: 47, w: 4, d: 1.6, f: 'w' },
-    { t: 'table', x: 44, z: 42, w: 5, d: 2.6 },
-    { t: 'chair', x: 44, z: 39.8, f: 's' },
-    { t: 'chair', x: 44, z: 44.2, f: 'n' },
-    { t: 'tipchair', x: 38, z: 44 },
-    { t: 'books', x: 50, z: 44 },
-    { t: 'barrel', x: 34, z: 47 },
-    { t: 'crate', x: 50, z: 36, w: 2, d: 2 },
-    { t: 'plant', x: 33.5, z: 49 },
-    { t: 'clock', x: 44, z: 49.6, f: 'n' },
-    { t: 'machine', x: 8, z: 53.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 20, z: 53.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 32, z: 53.0, w: 3, d: 2, f: 's' },
-    { t: 'counter', x: 2.8, z: 59, w: 6, d: 1.6, f: 'e' },
-    { t: 'table', x: 20, z: 59, w: 6, d: 2.6 },
-    { t: 'chair', x: 20, z: 56.8, f: 's' },
-    { t: 'chair', x: 20, z: 61.2, f: 'n' },
-    { t: 'pots', x: 8, z: 59 },
-    { t: 'books', x: 28, z: 62 },
-    { t: 'frame', x: 44, z: 59 },
-    { t: 'barrel', x: 48, z: 54 },
-    { t: 'crate', x: 48, z: 62, w: 2, d: 2 },
-    { t: 'crate', x: 12, z: 62, w: 2, d: 2 },
-    { t: 'clock', x: 20, z: 65.6, f: 'n' },
-    { t: 'counter', x: 58.8, z: 37, w: 4, d: 1.6, f: 'e' },
-    { t: 'counter', x: 54.8, z: 62, w: 4, d: 1.6, f: 'e' },
-    { t: 'crate', x: 64, z: 38, w: 2, d: 2 },
-    { t: 'crate', x: 64, z: 44, w: 2, d: 2 },
-    { t: 'barrel', x: 70, z: 38 },
-    { t: 'barrel', x: 70, z: 44 },
-    { t: 'table', x: 78, z: 44, w: 5, d: 2.6 },
-    { t: 'chair', x: 78, z: 41.8, f: 's' },
-    { t: 'chair', x: 78, z: 46.2, f: 'n' },
-    { t: 'books', x: 78, z: 50 },
-    { t: 'tipchair', x: 72, z: 50 },
-    { t: 'pots', x: 64, z: 54 },
-    { t: 'clock', x: 85.6, z: 50, f: 'w' },
-    { t: 'machine', x: 82, z: 35, w: 3, d: 2, f: 's' },
-    { t: 'crate', x: 82, z: 54, w: 2, d: 2 },
-  ],
-  rugs: [
-    [72, 22, 82, 28, 'red'],
-    [34, 22, 48, 28, 'blue'],
-    [74, 41, 82, 47, 'green'],
-    [10, 39, 22, 45, 'red'],
-  ],
-  dock: { x: 72, z: 64.7 },
-  lights: [
-    { x: 16, y: 3.6, z: 9, int: 35, dist: 22, chands: [[16, 9, 1.0]] },
-    { x: 41, y: 3.6, z: 25, int: 40, dist: 26, chands: [[41, 25, 1.1]] },
-    { x: 72, y: 3.6, z: 50, int: 40, dist: 26, chands: [[72, 50, 1.0]] },
-    { x: 77, y: 3.6, z: 25, int: 30, dist: 20, chands: [[77, 25, 0.9]] },
-    { x: 16, y: 3.6, z: 42, int: 30, dist: 20, chands: [[16, 42, 0.9]] },
-  ],
-  paintings: [
-    [16, 16, PI, 1.6, 1.2, 1],
-    [43, 16, PI, 1.6, 1.2, 2],
-    [68, 9, P2, 1.2, 1.5, 3],
-    [38, 18, 0, 1.6, 1.2, 4],
-    [73, 18, 0, 1.6, 1.2, 5],
-    [72, 34, 0, 1.6, 1.2, 1],
-  ],
-  windows: [
-    [24, 2, 0],
-    [34, 2, 0],
-    [73, 16, PI],
-    [54, 25, -P2],
-    [82, 18, 0],
-    [22, 34, 0],
-    [44, 34, 0],
-    [72, 66, PI],
-    [26, 52, 0],
-  ],
-  walls: { paper: 0x2e3436, wainscot: 0x1c1f22 },
-});
+  const dockObj = asObj(source, r.dock, 'dock');
+  const dock = { x: asNum(source, dockObj.x, 'dock.x'), z: asNum(source, dockObj.z, 'dock.z') };
 
-// ------------------------------------------------------------------ Harborview Warehouse
-const WAREHOUSE: LevelDef = fromMap({
-  key: 'warehouse',
-  name: 'Harborview Warehouse',
-  blurb: 'Aisle after aisle of boxes. The forklifts left in a hurry.',
-  map: [
-    '############################################',
-    '#CCCCCCCCC#SSSSSSSSSS#PPPPPPPPPP#OOOOOOOOOO#',
-    '#CCCCCCCCC#SSSSSSSSSS#PPPPPPPPPP#OOOOOOOOOO#',
-    '#CCCCCCCCC#SSSSSSSSSS#PPPPPPPPPP#OOOOOOOOOO#',
-    '#CCCCCCCCCsSSSSSSSSSSpPPPPPPPPPPoOOOOOOOOOO#',
-    '#CCCCCCCCC#SSSSSSSSSS#PPPPPPPPPP#OOOOOOOOOO#',
-    '#CCCCCCCCC#SSSSSSSSSS#PPPPPPPPPP#OOOOOOOOOO#',
-    '#CCCCCCCCC#SSSSSSSSSS#PPPPPPPPPP#OOOOOOOOOO#',
-    '####r############w##########m#########m#####',
-    '#RRRRRRR#######WWWWWWWWWWW#MMMMMMMMMMMMMMMM#',
-    '#RRRRRRR#XXXXX#WWWWWWWWWWW#MMMMMMMMMMMMMMMM#',
-    '#RRRRRRR#XXXXX#WWWWWWWWWWW#MMMMMMMMMMMMMMMM#',
-    '#RRRRRRR#XXXXX#WWWWWWWWWWWmMMMMMMMMMMMMMMMM#',
-    '#RRRRRRR#XXXXX#WWWWWWWWWWW#MMMMMMMMMMMMMMMM#',
-    '#RRRRRRR#XXXXX#WWWWWWWWWWW#MMMMMMMMMMMMMMMM#',
-    '#RRRRRRR#######WWWWWWWWWWW#MMMMMMMMMMMMMMMM#',
-    '####d##########WWWWWWWWWWW##########l#######',
-    '#DDDDDDDDDDDDD#WWWWWWWWWWW#######LLLLLLLLLL#',
-    '#DDDDDDDDDDDDD#WWWWWWWWWWW#######LLLLLLLLLL#',
-    '#DDDDDDDDDDDDD#WWWWWWWWWWW#YYYYY#LLLLLLLLLL#',
-    '#DDDDDDDDDDDDDwWWWWWWWWWWW#YYYYY#LLLLLLLLLL#',
-    '#DDDDDDDDDDDDD#WWWWWWWWWWW#YYYYY#LLLLLLLLLL#',
-    '#DDDDDDDDDDDDD#WWWWWWWWWWW#YYYYY#LLLLLLLLLL#',
-    '#DDDDDDDDDDDDD#WWWWWWWWWWW#YYYYY#LLLLLLLLLL#',
-    '#DDDDDDDDDDDDD#WWWWWWWWWWW#######LLLLLLLLLL#',
-    '######b########WWWWWWWWWWW#LLLLLLLLLLLLLLLL#',
-    '#BBBBBBBBBBBBB#WWWWWWWWWWW#LLLLLLLLLLLLLLLL#',
-    '#BBBBBBBBBBBBB#WWWWWWWWWWW#LLLLLLLLLLLLLLLL#',
-    '#BBBBBBBBBBBBB#WWWWWWWWWWWlLLLLLLLLLLLLLLLL#',
-    '#BBBBBBBBBBBBBwWWWWWWWWWWW#LLLLLLLLLLLLLLLL#',
-    '#BBBBBBBBBBBBB#WWWWWWWWWWW#LLLLLLLLLLLLLLLL#',
-    '#BBBBBBBBBBBBB#WWWWWWWWWWW#LLLLLLLLLLLLLLLL#',
-    '#BBBBBBBBBBBBB#WWWWWWWWWWW#LLLLLLLLLLLLLLLL#',
-    '############################################',
-  ],
-  rooms: [
-    { key: 'W', name: 'Warehouse Floor', floor: 'checker', dust: 1.0, trails: 18, patches: 14 },
-    { key: 'C', name: 'Cold Storage', floor: 'marble', dust: 0.6, trails: 5, patches: 6 },
-    { key: 'S', name: 'Sorting', floor: 'lightwood', dust: 0.6, trails: 6, patches: 6 },
-    { key: 'P', name: 'Packing Station', floor: 'lightwood', dust: 0.7, trails: 7, patches: 7 },
-    { key: 'O', name: 'Office', floor: 'parquet', dust: 0.45, trails: 4, patches: 3 },
-    { key: 'R', name: 'Records', floor: 'darkwood', dust: 0.5, trails: 4, patches: 4 },
-    { key: 'M', name: 'Manager\'s Office', floor: 'darkwood', dust: 0.45, trails: 4, patches: 3 },
-    { key: 'D', name: 'Decontamination', floor: 'marble', dust: 0.55, trails: 4, patches: 5 },
-    { key: 'B', name: 'Break Room', floor: 'greencarpet', dust: 0.5, trails: 4, patches: 3 },
-    { key: 'L', name: 'Loading Bay', floor: 'lightwood', dust: 0.85, trails: 10, patches: 8 },
-    { key: 'X', name: 'Hidden Vault', floor: 'terracotta', dust: 1.0, trails: 3, patches: 5, secret: true },
-    { key: 'Y', name: 'Lost Cargo', floor: 'marble', dust: 1.0, trails: 3, patches: 5, secret: true },
-  ],
-  secretDoors: [
-    [8, 12, 'X', -1],
-    [32, 21, 'Y', 1],
-  ],
-  furniture: [
-    { t: 'fridge', x: 6, z: 3.1, w: 2.6, d: 2.2, f: 's' },
-    { t: 'fridge', x: 10, z: 3.1, w: 2.6, d: 2.2, f: 's' },
-    { t: 'fridge', x: 14, z: 3.1, w: 2.6, d: 2.2, f: 's' },
-    { t: 'shelf', x: 2.75, z: 10, w: 5, d: 1.5, f: 'e' },
-    { t: 'table', x: 11, z: 10, w: 5, d: 2.6 },
-    { t: 'chair', x: 11, z: 7.8, f: 's' },
-    { t: 'chair', x: 11, z: 12.2, f: 'n' },
-    { t: 'books', x: 16, z: 10 },
-    { t: 'barrel', x: 17, z: 14 },
-    { t: 'crate', x: 5, z: 14, w: 2, d: 2 },
-    { t: 'clock', x: 11, z: 15.6, f: 'n' },
-    { t: 'counter', x: 32, z: 2.8, w: 8, d: 1.6, f: 's' },
-    { t: 'shelf', x: 22.75, z: 9, w: 5, d: 1.5, f: 'e' },
-    { t: 'table', x: 32, z: 10, w: 6, d: 2.6 },
-    { t: 'chair', x: 32, z: 7.8, f: 's' },
-    { t: 'chair', x: 32, z: 12.2, f: 'n' },
-    { t: 'pots', x: 38, z: 6 },
-    { t: 'books', x: 38, z: 13 },
-    { t: 'crate', x: 24, z: 14, w: 2, d: 2 },
-    { t: 'barrel', x: 40, z: 14 },
-    { t: 'clock', x: 32, z: 15.6, f: 'n' },
-    { t: 'counter', x: 54, z: 2.8, w: 8, d: 1.6, f: 's' },
-    { t: 'island', x: 54, z: 10, w: 8, d: 2.4 },
-    { t: 'shelf', x: 44.75, z: 9, w: 5, d: 1.5, f: 'e' },
-    { t: 'crate', x: 60, z: 6, w: 2, d: 2 },
-    { t: 'crate', x: 60, z: 13, w: 2, d: 2 },
-    { t: 'barrel', x: 62, z: 10 },
-    { t: 'books', x: 48, z: 13 },
-    { t: 'pots', x: 48, z: 6 },
-    { t: 'tipchair', x: 57, z: 14 },
-    { t: 'clock', x: 54, z: 15.6, f: 'n' },
-    { t: 'desk', x: 76, z: 9, w: 5, d: 2.4 },
-    { t: 'chair', x: 76, z: 11.1, f: 'n' },
-    { t: 'shelf', x: 66.75, z: 9, w: 5, d: 1.5, f: 'e' },
-    { t: 'shelf', x: 85.25, z: 9, w: 5, d: 1.5, f: 'w' },
-    { t: 'counter', x: 76, z: 2.8, w: 6, d: 1.6, f: 's' },
-    { t: 'books', x: 76, z: 5 },
-    { t: 'frame', x: 70, z: 13 },
-    { t: 'plant', x: 84.5, z: 3.5 },
-    { t: 'clock', x: 76, z: 15.6, f: 'n' },
-    { t: 'armchair', x: 70, z: 5, f: 's' },
-    { t: 'shelf', x: 5, z: 18.75, w: 5, d: 1.5, f: 's' },
-    { t: 'shelf', x: 13, z: 18.75, w: 5, d: 1.5, f: 's' },
-    { t: 'desk', x: 9, z: 25, w: 4, d: 2.4 },
-    { t: 'chair', x: 9, z: 27.1, f: 'n' },
-    { t: 'books', x: 9, z: 21 },
-    { t: 'tipchair', x: 13, z: 28 },
-    { t: 'plant', x: 3.5, z: 30.5 },
-    { t: 'clock', x: 9, z: 31.6, f: 'n' },
-    { t: 'statue', x: 23, z: 21.5 },
-    { t: 'crate', x: 19.5, z: 28.5, w: 2, d: 2 },
-    { t: 'barrel', x: 26.5, z: 28.5 },
-    { t: 'pots', x: 23, z: 25 },
-    { t: 'shelf', x: 30.75, z: 24, w: 5, d: 1.5, f: 'e' },
-    { t: 'shelf', x: 30.75, z: 32, w: 5, d: 1.5, f: 'e' },
-    { t: 'shelf', x: 30.75, z: 46, w: 5, d: 1.5, f: 'e' },
-    { t: 'shelf', x: 51.25, z: 32, w: 5, d: 1.5, f: 'w' },
-    { t: 'shelf', x: 51.25, z: 40, w: 5, d: 1.5, f: 'w' },
-    { t: 'counter', x: 41, z: 18.8, w: 6, d: 1.6, f: 's' },
-    { t: 'table', x: 41, z: 30, w: 6, d: 2.6 },
-    { t: 'chair', x: 41, z: 27.8, f: 's' },
-    { t: 'chair', x: 41, z: 32.2, f: 'n' },
-    { t: 'crate', x: 34, z: 36, w: 2, d: 2 },
-    { t: 'crate', x: 48, z: 36, w: 2, d: 2 },
-    { t: 'barrel', x: 34, z: 44 },
-    { t: 'barrel', x: 48, z: 44 },
-    { t: 'table', x: 41, z: 50, w: 6, d: 2.6 },
-    { t: 'chair', x: 41, z: 47.8, f: 's' },
-    { t: 'chair', x: 41, z: 52.2, f: 'n' },
-    { t: 'books', x: 36, z: 56 },
-    { t: 'pots', x: 46, z: 24 },
-    { t: 'tipchair', x: 36, z: 50 },
-    { t: 'clock', x: 51.6, z: 54, f: 'w' },
-    { t: 'desk', x: 70, z: 25, w: 5, d: 2.4 },
-    { t: 'chair', x: 70, z: 27.1, f: 'n' },
-    { t: 'shelf', x: 54.75, z: 25, w: 5, d: 1.5, f: 'e' },
-    { t: 'shelf', x: 85.25, z: 25, w: 5, d: 1.5, f: 'w' },
-    { t: 'counter', x: 70, z: 18.8, w: 6, d: 1.6, f: 's' },
-    { t: 'books', x: 70, z: 21 },
-    { t: 'frame', x: 78, z: 28 },
-    { t: 'plant', x: 84.5, z: 19.5 },
-    { t: 'clock', x: 70, z: 31.6, f: 'n' },
-    { t: 'armchair', x: 78, z: 21, f: 'w' },
-    { t: 'counter', x: 15, z: 34.8, w: 8, d: 1.6, f: 's' },
-    { t: 'island', x: 15, z: 42, w: 7, d: 2.4 },
-    { t: 'table', x: 23, z: 42, w: 3.2, d: 3.2 },
-    { t: 'chair', x: 23, z: 39.4, f: 's' },
-    { t: 'chair', x: 23, z: 44.6, f: 'n' },
-    { t: 'fridge', x: 3.1, z: 42, w: 2.6, d: 2.2, f: 'e' },
-    { t: 'books', x: 15, z: 38 },
-    { t: 'pots', x: 23, z: 47 },
-    { t: 'barrel', x: 6, z: 36 },
-    { t: 'crate', x: 25, z: 36, w: 2, d: 2 },
-    { t: 'clock', x: 15, z: 49.6, f: 'n' },
-    { t: 'sofa', x: 2.85, z: 59, w: 4.5, d: 1.7, f: 'e' },
-    { t: 'sofa', x: 27.15, z: 63.5, w: 4.5, d: 1.7, f: 'w' },
-    { t: 'roundtable', x: 15, z: 59, w: 2.6 },
-    { t: 'counter', x: 21, z: 52.8, w: 6, d: 1.6, f: 's' },
-    { t: 'chair', x: 15, z: 56.8, f: 's' },
-    { t: 'chair', x: 15, z: 61.2, f: 'n' },
-    { t: 'tipchair', x: 20, z: 59 },
-    { t: 'books', x: 10, z: 63 },
-    { t: 'plant', x: 3.5, z: 53.5 },
-    { t: 'clock', x: 15, z: 65.6, f: 'n' },
-    { t: 'statue', x: 59, z: 39.5 },
-    { t: 'crate', x: 55.5, z: 46.5, w: 2, d: 2 },
-    { t: 'barrel', x: 62.5, z: 46.5 },
-    { t: 'books', x: 59, z: 43 },
-    { t: 'counter', x: 54.8, z: 62, w: 4, d: 1.6, f: 'e' },
-    { t: 'counter', x: 66.8, z: 38, w: 4, d: 1.6, f: 'e' },
-    { t: 'crate', x: 72, z: 40, w: 2, d: 2 },
-    { t: 'crate', x: 72, z: 46, w: 2, d: 2 },
-    { t: 'barrel', x: 78, z: 40 },
-    { t: 'barrel', x: 78, z: 46 },
-    { t: 'table', x: 82, z: 44, w: 4, d: 2.6 },
-    { t: 'chair', x: 82, z: 41.8, f: 's' },
-    { t: 'chair', x: 82, z: 46.2, f: 'n' },
-    { t: 'books', x: 82, z: 52 },
-    { t: 'pots', x: 72, z: 54 },
-    { t: 'tipchair', x: 77, z: 49 },
-    { t: 'clock', x: 85.6, z: 58, f: 'w' },
-    { t: 'machine', x: 82, z: 35, w: 3, d: 2, f: 's' },
-  ],
-  rugs: [
-    [36, 27, 46, 33, 'red'],
-    [66, 22, 74, 28, 'green'],
-    [10, 56, 20, 62, 'blue'],
-    [10, 39, 20, 45, 'red'],
-  ],
-  dock: { x: 41, z: 64.7 },
-  lights: [
-    { x: 41, y: 3.6, z: 30, int: 40, dist: 28, chands: [[41, 30, 1.0]] },
-    { x: 41, y: 3.6, z: 50, int: 35, dist: 22, chands: [[41, 50, 1.0]] },
-    { x: 70, y: 3.6, z: 25, int: 30, dist: 20, chands: [[70, 25, 0.9]] },
-    { x: 15, y: 3.6, z: 59, int: 30, dist: 20, chands: [[15, 59, 0.9]] },
-    { x: 15, y: 3.6, z: 42, int: 30, dist: 20, chands: [[15, 42, 0.9]] },
-  ],
-  paintings: [
-    [20, 12, -P2, 1.2, 1.5, 2],
-    [32, 2, 0, 1.6, 1.2, 4],
-    [54, 2, 0, 1.6, 1.2, 5],
-    [76, 2, 0, 1.6, 1.2, 0],
-    [30, 36, P2, 1.2, 1.5, 1],
-    [70, 18, 0, 1.6, 1.2, 3],
-  ],
-  windows: [
-    [20, 12, -P2],
-    [32, 2, 0],
-    [54, 2, 0],
-    [76, 2, 0],
-    [30, 52, P2],
-    [70, 18, 0],
-    [21, 52, 0],
-    [72, 66, PI],
-    [15, 34, 0],
-  ],
-  walls: { paper: 0x3d3a2e, wainscot: 0x2a2418 },
-});
+  const lights = asArr(source, r.lights, 'lights').map((entry, i): LightDef => {
+    const p = `lights[${i}]`;
+    const l = asObj(source, entry, p);
+    const out: LightDef = {
+      x: asNum(source, l.x, `${p}.x`),
+      z: asNum(source, l.z, `${p}.z`),
+      y: asNum(source, l.y, `${p}.y`),
+      int: asNum(source, l.int, `${p}.int`),
+      dist: asNum(source, l.dist, `${p}.dist`),
+      chands: asArr(source, l.chands, `${p}.chands`).map((c, j) => asNums(source, c, `${p}.chands[${j}]`, 3) as [number, number, number]),
+    };
+    const flaky = optNum(source, l.flaky, `${p}.flaky`);
+    if (flaky !== undefined) out.flaky = flaky;
+    return out;
+  });
 
-// ------------------------------------------------------------------ SS Meridian
-const CRUISE: LevelDef = fromMap({
-  key: 'cruise',
-  name: 'SS Meridian',
-  blurb: 'The SS Meridian sails on, even at midnight. Passengers tracked in the sea air.',
-  map: [
-    '############################################',
-    '#CCCCCCCCC#DDDDDDDDD#EEEEEEE#######BBBBBBBB#',
-    '#CCCCCCCCC#DDDDDDDDD#EEEEEEE#YYYYY#BBBBBBBB#',
-    '#CCCCCCCCC#DDDDDDDDD#EEEEEEE#YYYYY#BBBBBBBB#',
-    '#CCCCCCCCCdDDDDDDDDDeEEEEEEE#YYYYY#BBBBBBBB#',
-    '#CCCCCCCCC#DDDDDDDDD#EEEEEEE#YYYYY#BBBBBBBB#',
-    '#CCCCCCCCC#DDDDDDDDD#EEEEEEE#YYYYY#BBBBBBBB#',
-    '#CCCCCCCCC#DDDDDDDDD#EEEEEEE#######BBBBBBBB#',
-    '#####r###########n####n###############p#####',
-    '#RRRRRRRRRRRRRR#NNNNNNNNN######PPPPPPPPPPPP#',
-    '#RRRRRRRRRRRRRR#NNNNNNNNN#XXXX#PPPPPPPPPPPP#',
-    '#RRRRRRRRRRRRRR#NNNNNNNNN#XXXX#PPPPPPPPPPPP#',
-    '#RRRRRRRRRRRRRRnNNNNNNNNN#XXXX#PPPPPPPPPPPP#',
-    '#RRRRRRRRRRRRRR#NNNNNNNNN#XXXX#PPPPPPPPPPPP#',
-    '#RRRRRRRRRRRRRR#NNNNNNNNN#XXXX#PPPPPPPPPPPP#',
-    '#RRRRRRRRRRRRRR#NNNNNNNNN######PPPPPPPPPPPP#',
-    '######l#############a##########PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLL#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLL#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLL#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLLaAAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLL#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLL#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLL#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#LLLLLLLLLLLL#AAAAAAAAAAAAAAAApPPPPPPPPPPPP#',
-    '######s#######AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#SSSSSSSSSSSS#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#SSSSSSSSSSSS#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#SSSSSSSSSSSS#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#SSSSSSSSSSSSaAAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#SSSSSSSSSSSS#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#SSSSSSSSSSSS#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '#SSSSSSSSSSSS#AAAAAAAAAAAAAAAA#PPPPPPPPPPPP#',
-    '############################################',
-  ],
-  rooms: [
-    { key: 'A', name: 'Atrium', floor: 'marble', dust: 1.0, trails: 18, patches: 14 },
-    { key: 'C', name: 'Cabin 101', floor: 'carpetV', dust: 0.6, trails: 3, patches: 3 },
-    { key: 'D', name: 'Cabin 102', floor: 'carpetH', dust: 0.6, trails: 3, patches: 3 },
-    { key: 'E', name: 'Cabin 103', floor: 'greencarpet', dust: 0.6, trails: 3, patches: 3 },
-    { key: 'B', name: 'Bridge', floor: 'darkwood', dust: 0.5, trails: 4, patches: 3 },
-    { key: 'R', name: 'Dining Hall', floor: 'parquet', dust: 0.6, trails: 6, patches: 5 },
-    { key: 'N', name: 'Engine Room', floor: 'checker', dust: 0.8, trails: 6, patches: 8 },
-    { key: 'P', name: 'Promenade Deck', floor: 'lightwood', dust: 0.85, trails: 10, patches: 8 },
-    { key: 'L', name: 'Lounge', floor: 'greencarpet', dust: 0.6, trails: 5, patches: 4 },
-    { key: 'S', name: 'Spa', floor: 'terracotta', dust: 0.55, trails: 4, patches: 5 },
-    { key: 'X', name: 'Smuggler\'s Hold', floor: 'darkwood', dust: 1.0, trails: 3, patches: 5, secret: true },
-    { key: 'Y', name: 'Captain\'s Safe', floor: 'marble', dust: 1.0, trails: 3, patches: 5, secret: true },
-  ],
-  secretDoors: [
-    [28, 4, 'Y', -1],
-    [30, 12, 'X', 1],
-  ],
-  furniture: [
-    { t: 'bed', x: 6, z: 4, w: 2.2, d: 4, f: 's' },
-    { t: 'bed', x: 14, z: 4, w: 2.2, d: 4, f: 's' },
-    { t: 'desk', x: 17, z: 14, w: 3, d: 2 },
-    { t: 'chair', x: 17, z: 12.1, f: 's' },
-    { t: 'shelf', x: 2.75, z: 10, w: 4, d: 1.5, f: 'e' },
-    { t: 'books', x: 12, z: 12 },
-    { t: 'vase', x: 17, z: 5 },
-    { t: 'plant', x: 3.5, z: 14.5 },
-    { t: 'clock', x: 10, z: 2.4, f: 's' },
-    { t: 'bed', x: 26, z: 4, w: 2.2, d: 4, f: 's' },
-    { t: 'bed', x: 34, z: 4, w: 2.2, d: 4, f: 's' },
-    { t: 'desk', x: 37, z: 14, w: 3, d: 2 },
-    { t: 'chair', x: 37, z: 12.1, f: 's' },
-    { t: 'shelf', x: 22.75, z: 10, w: 4, d: 1.5, f: 'e' },
-    { t: 'books', x: 32, z: 12 },
-    { t: 'tipchair', x: 31, z: 14 },
-    { t: 'plant', x: 23.5, z: 14.5 },
-    { t: 'clock', x: 30, z: 2.4, f: 's' },
-    { t: 'bed', x: 46, z: 4, w: 2.2, d: 4, f: 's' },
-    { t: 'bed', x: 53, z: 4, w: 2.2, d: 4, f: 's' },
-    { t: 'desk', x: 53, z: 14, w: 3, d: 2 },
-    { t: 'chair', x: 53, z: 12.1, f: 's' },
-    { t: 'shelf', x: 42.75, z: 10, w: 4, d: 1.5, f: 'e' },
-    { t: 'books', x: 48, z: 12 },
-    { t: 'frame', x: 46, z: 14 },
-    { t: 'plant', x: 55, z: 14.5 },
-    { t: 'clock', x: 50, z: 2.4, f: 's' },
-    { t: 'statue', x: 63, z: 5.5 },
-    { t: 'plant', x: 59.5, z: 12.5 },
-    { t: 'globe', x: 66.5, z: 12.5 },
-    { t: 'books', x: 63, z: 10 },
-    { t: 'desk', x: 78, z: 6, w: 6, d: 2.4 },
-    { t: 'chair', x: 78, z: 8.1, f: 'n' },
-    { t: 'globe', x: 73, z: 12 },
-    { t: 'shelf', x: 70.75, z: 9, w: 4, d: 1.5, f: 'e' },
-    { t: 'counter', x: 85.2, z: 9, w: 5, d: 1.6, f: 'w' },
-    { t: 'books', x: 78, z: 12 },
-    { t: 'frame', x: 73, z: 5 },
-    { t: 'plant', x: 84.5, z: 14.5 },
-    { t: 'clock', x: 78, z: 2.4, f: 's' },
-    { t: 'table', x: 16, z: 25, w: 10, d: 3.4, h: 1.7 },
-    { t: 'chair', x: 12, z: 22.4, f: 's' },
-    { t: 'chair', x: 16, z: 22.4, f: 's' },
-    { t: 'chair', x: 20, z: 22.4, f: 's' },
-    { t: 'chair', x: 12, z: 27.6, f: 'n' },
-    { t: 'chair', x: 20, z: 27.6, f: 'n' },
-    { t: 'counter', x: 5, z: 18.8, w: 6, d: 1.6, f: 's' },
-    { t: 'clock', x: 16, z: 31.6, f: 'n' },
-    { t: 'plant', x: 3.5, z: 30.5 },
-    { t: 'vase', x: 24, z: 30 },
-    { t: 'tipchair', x: 24, z: 20 },
-    { t: 'books', x: 24, z: 25 },
-    { t: 'machine', x: 40, z: 19.0, w: 3, d: 2, f: 's' },
-    { t: 'machine', x: 36, z: 31.0, w: 3, d: 2, f: 'n' },
-    { t: 'counter', x: 32.8, z: 29, w: 4, d: 1.6, f: 'e' },
-    { t: 'table', x: 41, z: 25, w: 5, d: 2.6 },
-    { t: 'chair', x: 41, z: 22.8, f: 's' },
-    { t: 'chair', x: 41, z: 27.2, f: 'n' },
-    { t: 'barrel', x: 48, z: 22 },
-    { t: 'barrel', x: 48, z: 28 },
-    { t: 'pots', x: 36, z: 25 },
-    { t: 'books', x: 44, z: 28 },
-    { t: 'clock', x: 49.6, z: 25, f: 'w' },
-    { t: 'statue', x: 56, z: 21.5 },
-    { t: 'barrel', x: 53.5, z: 28.5 },
-    { t: 'crate', x: 58.5, z: 28.5, w: 2, d: 2 },
-    { t: 'pots', x: 56, z: 25 },
-    { t: 'plant', x: 63.5, z: 19.5 },
-    { t: 'plant', x: 85, z: 19.5 },
-    { t: 'plant', x: 63.5, z: 64.5 },
-    { t: 'plant', x: 85, z: 64.5 },
-    { t: 'armchair', x: 85.15, z: 30, f: 'w' },
-    { t: 'armchair', x: 85.15, z: 36, f: 'w' },
-    { t: 'roundtable', x: 79, z: 60, w: 2.6 },
-    { t: 'sofa', x: 62.85, z: 44, w: 4.5, d: 1.7, f: 'e' },
-    { t: 'books', x: 74, z: 40 },
-    { t: 'tipchair', x: 74, z: 48 },
-    { t: 'vase', x: 74, z: 56 },
-    { t: 'clock', x: 85.6, z: 48, f: 'w' },
-    { t: 'pillar', x: 74, z: 24 },
-    { t: 'pillar', x: 74, z: 54 },
-    { t: 'piano', x: 10, z: 40 },
-    { t: 'counter', x: 20, z: 49.2, w: 8, d: 1.6, f: 'n' },
-    { t: 'chair', x: 20, z: 46.4, f: 's' },
-    { t: 'chair', x: 23, z: 46.4, f: 's' },
-    { t: 'roundtable', x: 8, z: 46, w: 2.6 },
-    { t: 'armchair', x: 22, z: 36, f: 'w' },
-    { t: 'tipchair', x: 14, z: 42 },
-    { t: 'books', x: 14, z: 36 },
-    { t: 'plant', x: 3.5, z: 35.5 },
-    { t: 'clock', x: 25.6, z: 38, f: 'w' },
-    { t: 'fountain', x: 44, z: 48 },
-    { t: 'counter', x: 52, z: 34.8, w: 8, d: 1.6, f: 's' },
-    { t: 'sofa', x: 28.85, z: 52, w: 4.5, d: 1.7, f: 'e' },
-    { t: 'sofa', x: 59.15, z: 54, w: 4.5, d: 1.7, f: 'w' },
-    { t: 'plant', x: 29.5, z: 35.5 },
-    { t: 'plant', x: 58.5, z: 35.5 },
-    { t: 'plant', x: 29.5, z: 64.5 },
-    { t: 'plant', x: 58.5, z: 64.5 },
-    { t: 'clock', x: 59.6, z: 42, f: 'w' },
-    { t: 'books', x: 36, z: 56 },
-    { t: 'tipchair', x: 52, z: 56 },
-    { t: 'vase', x: 36, z: 62 },
-    { t: 'statue', x: 44, z: 36 },
-    { t: 'fountain', x: 14, z: 59 },
-    { t: 'plant', x: 3.5, z: 53.5 },
-    { t: 'plant', x: 24.5, z: 53.5 },
-    { t: 'plant', x: 3.5, z: 64.5 },
-    { t: 'plant', x: 24.5, z: 64.5 },
-    { t: 'armchair', x: 25.15, z: 56, f: 'w' },
-    { t: 'armchair', x: 2.85, z: 59, f: 'e' },
-    { t: 'books', x: 14, z: 64 },
-    { t: 'vase', x: 8, z: 59 },
-    { t: 'clock', x: 14, z: 65.6, f: 'n' },
-  ],
-  rugs: [
-    [36, 44, 52, 52, 'red'],
-    [8, 22, 24, 28, 'green'],
-    [75, 57, 83, 63, 'blue'],
-    [4, 43, 12, 49, 'red'],
-  ],
-  dock: { x: 44, z: 64.7 },
-  lights: [
-    { x: 44, y: 3.6, z: 50, int: 45, dist: 26, chands: [[44, 50, 1.2]] },
-    { x: 16, y: 3.6, z: 25, int: 35, dist: 22, chands: [[16, 25, 1.0]] },
-    { x: 74, y: 3.6, z: 40, int: 35, dist: 26, chands: [[74, 30, 0.8], [74, 55, 0.8]] },
-    { x: 14, y: 3.6, z: 42, int: 30, dist: 20, chands: [[14, 42, 0.9]] },
-    { x: 78, y: 3.6, z: 9, int: 30, dist: 20, chands: [[78, 9, 0.9]] },
-  ],
-  paintings: [
-    [11, 2, 0, 1.2, 1.0, 0],
-    [31, 2, 0, 1.2, 1.0, 1],
-    [50, 2, 0, 1.2, 1.0, 2],
-    [16, 18, 0, 1.6, 1.2, 3],
-    [36, 34, 0, 1.6, 1.2, 4],
-    [62, 30, P2, 1.2, 1.5, 5],
-  ],
-  windows: [
-    [11, 2, 0],
-    [31, 2, 0],
-    [50, 2, 0],
-    [78, 2, 0],
-    [16, 18, 0],
-    [86, 42, -P2],
-    [86, 58, -P2],
-    [44, 66, PI],
-    [20, 50, PI],
-    [14, 52, 0],
-  ],
-  walls: { paper: 0x1e3a5f, wainscot: 0x0f1e33 },
-});
+  const paintings = asArr(source, r.paintings, 'paintings').map((entry, i) =>
+    asNums(source, entry, `paintings[${i}]`, 6) as LevelDef['paintings'][number]);
+  const windows = asArr(source, r.windows, 'windows').map((entry, i) =>
+    asNums(source, entry, `windows[${i}]`, 3) as LevelDef['windows'][number]);
 
+  const wallsObj = asObj(source, r.walls, 'walls');
+  const walls = { paper: asNum(source, wallsObj.paper, 'walls.paper'), wainscot: asNum(source, wallsObj.wainscot, 'walls.wainscot') };
 
-export const LEVELS: LevelDef[] = [MANOR, LODGE, HOTEL, IRONWORKS, WAREHOUSE, CRUISE];
+  const common = { key, name, blurb, secretDoors, furniture, rugs, dock, lights, paintings, windows, walls };
+  if (map) return fromMap({ ...common, map, rooms });
+  return { ...common, rooms, doors: doors as Door[] };
+}
+
+export const LEVELS: LevelDef[] = [
+  loadLevel(manor, 'manor.json'),
+  loadLevel(lodge, 'lodge.json'),
+  loadLevel(hotel, 'hotel.json'),
+  loadLevel(ironworks, 'ironworks.json'),
+  loadLevel(warehouse, 'warehouse.json'),
+  loadLevel(cruise, 'cruise.json'),
+];
